@@ -1,11 +1,11 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted, reactive } from 'vue'
 
 // Game Constants
 const ROWS = 12
 const COLS = 12
 const GRID_SIZE = ROWS * COLS
-const ICONS = ['🎄', '🎅', '🎁', '🔔', '❄️', '🦌', '🍪', '🕯️']
+const ICONS = ['🎄', '🎅', '🎁', '🔔', '❄️', '🦌', '🍪']
 const MATCH_MIN = 3
 const TIME_LIMIT = 120
 
@@ -20,8 +20,18 @@ const isProcessing = ref(false)
 let timerInterval = null
 let uniqueIdCounter = 0
 
+// Snow State (Static generation to prevent re-render jitter)
+const snowflakes = ref([])
+
 // Drag State
-const dragStartData = ref(null) // { index, x, y }
+const dragState = reactive({
+  index: null,
+  startX: 0,
+  startY: 0,
+  dx: 0,
+  dy: 0,
+  active: false
+})
 
 // Initialize Game
 const initGame = () => {
@@ -34,17 +44,32 @@ const initGame = () => {
   selectedIndex.value = null
   isProcessing.value = false
   uniqueIdCounter = 0
-  dragStartData.value = null
   
   // Fill grid
   for (let i = 0; i < GRID_SIZE; i++) {
     grid.value.push(createRandomItem())
   }
   
-  // Resolve initial matches immediately
+  // Resolve initial matches
   resolveMatchesRecursive(true)
 
   startTimer()
+}
+
+// Snow Generation (Run once)
+const initSnow = () => {
+  snowflakes.value = Array.from({ length: 80 }).map((_, i) => ({
+    id: i,
+    style: {
+      left: Math.random() * 100 + 'vw',
+      width: (Math.random() * 6 + 4) + 'px',
+      height: (Math.random() * 6 + 4) + 'px',
+      opacity: Math.random() * 0.5 + 0.3,
+      filter: `blur(${Math.random() * 2}px)`,
+      animationDuration: (Math.random() * 5 + 5) + 's', 
+      animationDelay: (Math.random() * 5) + 's' 
+    }
+  }))
 }
 
 const togglePause = () => {
@@ -57,7 +82,7 @@ const createRandomItem = () => {
   return {
     id: uniqueIdCounter++,
     type,
-    key: uniqueIdCounter // ensure key is unique
+    key: uniqueIdCounter
   }
 }
 
@@ -78,30 +103,47 @@ const endGame = () => {
   isGameOver.value = true
 }
 
-// Interaction: Drag & Click
+// --- Interaction: Drag & Drop (Visual Follow) ---
+
 const onPointerDown = (index, e) => {
   if (isGameOver.value || isProcessing.value || isPaused.value) return
-  dragStartData.value = {
-    index,
-    x: e.clientX,
-    y: e.clientY
-  }
+  
+  // Set drag state
+  dragState.index = index
+  dragState.startX = e.clientX
+  dragState.startY = e.clientY
+  dragState.dx = 0
+  dragState.dy = 0
+  dragState.active = true
+  
+  // Capture pointer to track outside window if needed (mostly for mouse)
+  e.target.setPointerCapture(e.pointerId)
 }
 
-// Global pointer up handler attached to window
-const onGlobalPointerUp = (e) => {
-  if (!dragStartData.value) return
+const onPointerMove = (e) => {
+  if (!dragState.active) return
+  
+  dragState.dx = e.clientX - dragState.startX
+  dragState.dy = e.clientY - dragState.startY
+}
 
-  const { index, x, y } = dragStartData.value
-  const dx = e.clientX - x
-  const dy = e.clientY - y
-  const dragThreshold = 20 // pixels to consider a swipe
+const onPointerUp = (e) => {
+  if (!dragState.active) return
+  
+  const { index, dx, dy } = dragState
+  const moveThreshold = 30 // pixels to count as a move
+  
+  // Reset drag visual immediately so it snaps back or swaps
+  dragState.active = false
+  dragState.dx = 0
+  dragState.dy = 0
+  e.target.releasePointerCapture(e.pointerId)
 
-  // Check if it's a drag/swipe
-  if (Math.abs(dx) > dragThreshold || Math.abs(dy) > dragThreshold) {
+  // Check if it was a drag or a click
+  if (Math.abs(dx) > moveThreshold || Math.abs(dy) > moveThreshold) {
+    // It's a drag
     let targetIndex = -1
     
-    // Determine direction
     if (Math.abs(dx) > Math.abs(dy)) {
       // Horizontal
       if (dx > 0) targetIndex = index + 1
@@ -112,19 +154,18 @@ const onGlobalPointerUp = (e) => {
       else targetIndex = index - COLS
     }
     
-    // Validate target
     if (isValidNeighbor(index, targetIndex)) {
       handleSwapAttempt(index, targetIndex)
     }
     
-    // Clear selection if we dragged
-    selectedIndex.value = null
+    selectedIndex.value = null // Clear selection after drag
   } else {
-    // Treat as a click/tap
+    // It's a click/tap
     handleItemClick(index)
   }
   
-  dragStartData.value = null
+  // Reset State
+  dragState.index = null
 }
 
 const isValidNeighbor = (idx1, idx2) => {
@@ -133,11 +174,6 @@ const isValidNeighbor = (idx1, idx2) => {
   const c1 = idx1 % COLS
   const r2 = Math.floor(idx2 / COLS)
   const c2 = idx2 % COLS
-  // Must be strictly adjacent (not wrapping around rows arbitrarily, though logic above handles row/col math)
-  // Actually, horizontal neighbor check needs to prevent wrapping:
-  // idx 11 (row 0 last) + 1 = 12 (row 1 first). They are physically adjacent in 1D array but not on board.
-  // My targetIndex logic above calculates based on index.
-  // We must re-verify adjacency coordinates.
   return (Math.abs(r1 - r2) + Math.abs(c1 - c2)) === 1
 }
 
@@ -291,35 +327,26 @@ const beforeLeave = (el) => {
 }
 
 onMounted(() => {
+  initSnow()
   initGame()
-  window.addEventListener('pointerup', onGlobalPointerUp)
-  window.addEventListener('touchend', onGlobalPointerUp)
+  // Global pointer move/up isn't strictly necessary if we use setPointerCapture, 
+  // but good for safety. Here we stick to element-based capture logic below.
 })
 
 onUnmounted(() => {
   clearInterval(timerInterval)
-  window.removeEventListener('pointerup', onGlobalPointerUp)
-  window.removeEventListener('touchend', onGlobalPointerUp)
 })
 </script>
 
 <template>
   <div class="game-container">
     <div class="snow-container">
-        <!-- More varied snow -->
+        <!-- Render from static snowflakes array -->
         <div 
-          v-for="n in 80" 
-          :key="n" 
+          v-for="flake in snowflakes" 
+          :key="flake.id" 
           class="snowflake" 
-          :style="{ 
-            left: Math.random() * 100 + 'vw', 
-            width: (Math.random() * 6 + 4) + 'px',
-            height: (Math.random() * 6 + 4) + 'px',
-            opacity: Math.random() * 0.5 + 0.3,
-            filter: `blur(${Math.random() * 2}px)`,
-            animationDuration: (Math.random() * 5 + 5) + 's', 
-            animationDelay: (Math.random() * 5) + 's' 
-          }"
+          :style="flake.style"
         ></div>
     </div>
 
@@ -354,8 +381,17 @@ onUnmounted(() => {
           v-for="(item, index) in grid"
           :key="item.key"
           class="grid-cell"
-          :class="{ selected: selectedIndex === index }"
+          :class="{ 
+            selected: selectedIndex === index,
+            dragging: dragState.active && dragState.index === index 
+          }"
+          :style="dragState.active && dragState.index === index 
+            ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
+            : {}"
           @pointerdown="onPointerDown(index, $event)"
+          @pointermove="onPointerMove"
+          @pointerup="onPointerUp"
+          @pointercancel="onPointerUp"
         >
           <div class="icon">{{ item.type }}</div>
         </div>
@@ -393,6 +429,7 @@ onUnmounted(() => {
   justify-content: center;
   overflow: hidden;
   color: white;
+  touch-action: none; /* Prevent scroll */
 }
 
 .grid-board {
@@ -409,7 +446,7 @@ onUnmounted(() => {
   aspect-ratio: 1;
   box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.37);
   position: relative;
-  touch-action: none; /* Prevent browser scroll when swiping on board */
+  touch-action: none;
 }
 
 .grid-cell {
@@ -422,6 +459,15 @@ onUnmounted(() => {
   user-select: none;
   font-size: clamp(1rem, 2.5vw, 2rem);
   z-index: 1;
+  /* Will-change helps performance */
+  will-change: transform;
+}
+
+/* While dragging, disable transition so it follows mouse instantly */
+.grid-cell.dragging {
+  transition: none !important;
+  box-shadow: 0 0 15px rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.4);
 }
 
 .grid-cell:hover {
