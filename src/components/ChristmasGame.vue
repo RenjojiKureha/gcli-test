@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, reactive, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, reactive, nextTick, computed, watch } from 'vue'
 
 // Game Constants
 const ROWS = 12
@@ -20,6 +20,9 @@ const isProcessing = ref(false)
 let timerInterval = null
 let uniqueIdCounter = 0
 
+// Leaderboard State
+const leaderboard = ref([])
+
 // Animation Refs
 const scoreBoxRef = ref(null)
 const flyingItems = ref([])
@@ -36,6 +39,13 @@ const dragState = reactive({
   dx: 0,
   dy: 0,
   active: false
+})
+
+// Watch for Time Over
+watch(timeLeft, (newVal) => {
+  if (newVal <= 0 && !isGameOver.value) {
+    endGame()
+  }
 })
 
 // Initialize Game
@@ -95,19 +105,62 @@ const createRandomItem = (typeOverride = null, special = null) => {
 const startTimer = () => {
   if (timerInterval) clearInterval(timerInterval)
   timerInterval = setInterval(() => {
-    if (!isPaused.value) {
-      timeLeft.value--
-      if (timeLeft.value <= 0) {
-        endGame()
-      }
+    if (!isPaused.value && !isGameOver.value) {
+       timeLeft.value--
     }
   }, 1000)
 }
 
 const endGame = () => {
+  // Prevent double triggering
+  if (isGameOver.value) return
+  
+  // 1. Stop timer immediately
   clearInterval(timerInterval)
+  
+  // 2. Set game over state immediately to update UI
   isGameOver.value = true
+  
+  // 3. Save score safely
+  try {
+    saveScore(score.value)
+  } catch (e) {
+    console.error("Error saving score:", e)
+  }
 }
+
+// --- Leaderboard Logic ---
+const loadLeaderboard = () => {
+    const saved = localStorage.getItem('christmasGameLeaderboard')
+    if (saved) {
+        try {
+            leaderboard.value = JSON.parse(saved)
+        } catch (e) {
+            console.error("Failed to load leaderboard", e)
+            leaderboard.value = []
+        }
+    }
+}
+
+const saveScore = (finalScore) => {
+    const now = new Date()
+    const newEntry = {
+        id: Date.now(),
+        score: finalScore,
+        date: now.toLocaleDateString() + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    }
+    
+    leaderboard.value.push(newEntry)
+    // Sort descending by score
+    leaderboard.value.sort((a, b) => b.score - a.score)
+    // Keep top 10
+    if (leaderboard.value.length > 10) {
+        leaderboard.value = leaderboard.value.slice(0, 10)
+    }
+    
+    localStorage.setItem('christmasGameLeaderboard', JSON.stringify(leaderboard.value))
+}
+
 
 // --- Interaction ---
 
@@ -595,6 +648,7 @@ const onGlobalPointerUp = (e) => {
 
 onMounted(() => {
   initSnow()
+  loadLeaderboard()
   initGame()
   window.addEventListener('pointerup', onGlobalPointerUp)
   window.addEventListener('touchend', onGlobalPointerUp)
@@ -625,50 +679,74 @@ onUnmounted(() => {
         </div>
     </div>
 
-    <div class="header">
-      <div class="score-box" ref="scoreBoxRef">
-        <span class="label">SCORE</span>
-        <span class="value">{{ score }}</span>
-      </div>
-      
-      <div class="controls">
-        <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
-        <button class="icon-btn" @click="initGame" title="Restart">🔄</button>
-      </div>
+    <div class="layout-wrapper">
+        <!-- Main Game Area -->
+        <div class="game-area">
+            <div class="header">
+              <div class="score-box" ref="scoreBoxRef">
+                <span class="label">SCORE</span>
+                <span class="value">{{ score }}</span>
+              </div>
+              
+              <div class="controls">
+                <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
+                <button class="icon-btn" @click="initGame" title="Restart">🔄</button>
+              </div>
 
-      <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
-    </div>
+              <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
+            </div>
 
-    <TransitionGroup 
-      name="list" 
-      tag="div" 
-      class="grid-board" 
-      :style="{ '--rows': ROWS, '--cols': COLS }"
-      @before-leave="beforeLeave"
-    >
-        <div
-          v-for="(item, index) in grid"
-          :key="item.key"
-          class="grid-cell"
-          :data-index="index"
-          :class="{ 
-            selected: selectedIndex === index,
-            dragging: dragState.active && dragState.index === index,
-            'special-cross': item.special === 'cross',
-            'special-color': item.special === 'color'
-          }"
-          :style="dragState.active && dragState.index === index 
-            ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
-            : {}"
-          @pointerdown="onPointerDown(index, $event)"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-        >
-          <div class="icon">{{ item.type }}</div>
-          <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
+            <TransitionGroup 
+              name="list" 
+              tag="div" 
+              class="grid-board" 
+              :style="{ '--rows': ROWS, '--cols': COLS }"
+              @before-leave="beforeLeave"
+            >
+                <div
+                  v-for="(item, index) in grid"
+                  :key="item.key"
+                  class="grid-cell"
+                  :data-index="index"
+                  :class="{ 
+                    selected: selectedIndex === index,
+                    dragging: dragState.active && dragState.index === index,
+                    'special-cross': item.special === 'cross',
+                    'special-color': item.special === 'color'
+                  }"
+                  :style="dragState.active && dragState.index === index 
+                    ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
+                    : {}"
+                  @pointerdown="onPointerDown(index, $event)"
+                  @pointermove="onPointerMove"
+                  @pointerup="onPointerUp"
+                  @pointercancel="onPointerUp"
+                >
+                  <div class="icon">{{ item.type }}</div>
+                  <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
+                </div>
+            </TransitionGroup>
         </div>
-    </TransitionGroup>
+
+        <!-- Leaderboard Sidebar -->
+        <div class="leaderboard-panel">
+            <h3 class="lb-title">🎅 Santa's List 📜</h3>
+            <div class="lb-list-container">
+                <div v-if="leaderboard.length === 0" class="no-scores">
+                    No scores yet. Play a game! 🎄
+                </div>
+                <ul v-else class="lb-list">
+                    <li v-for="(entry, idx) in leaderboard" :key="entry.id" class="lb-item">
+                        <div class="lb-rank">#{{ idx + 1 }}</div>
+                        <div class="lb-info">
+                            <span class="lb-score">{{ entry.score }} pts</span>
+                            <span class="lb-date">{{ entry.date }}</span>
+                        </div>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </div>
 
     <div v-if="isPaused && !isGameOver" class="modal-overlay">
       <div class="modal-content pause-modal">
@@ -702,6 +780,139 @@ onUnmounted(() => {
   color: white;
   touch-action: none;
 }
+
+.layout-wrapper {
+    display: flex;
+    gap: 2rem;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 1200px;
+    height: 100%;
+    padding: 20px;
+    flex-direction: row-reverse; /* This will put leaderboard on the left */
+}
+
+.game-area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+/* Leaderboard Styles */
+.leaderboard-panel {
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    border: 2px solid rgba(212, 175, 55, 0.5); /* Gold border */
+    border-radius: 16px;
+    padding: 20px;
+    width: 300px;
+    height: min(600px, 80vh);
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+
+.lb-title {
+    text-align: center;
+    color: #ffd700;
+    margin: 0 0 15px 0;
+    font-size: 1.5rem;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+    border-bottom: 2px dashed rgba(255,255,255,0.2);
+    padding-bottom: 10px;
+}
+
+.lb-list-container {
+    flex: 1;
+    overflow-y: auto;
+    /* Custom Scrollbar */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.3) transparent;
+}
+
+.lb-list-container::-webkit-scrollbar { width: 6px; }
+.lb-list-container::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.3); border-radius: 3px; }
+
+.lb-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.lb-item {
+    display: flex;
+    align-items: center;
+    background: rgba(0,0,0,0.2);
+    margin-bottom: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.05);
+    transition: transform 0.2s;
+}
+
+.lb-item:hover {
+    background: rgba(255,255,255,0.1);
+    transform: translateX(5px);
+}
+
+.lb-rank {
+    font-size: 1.2rem;
+    font-weight: bold;
+    color: #e74c3c; /* Red */
+    width: 40px;
+    text-align: center;
+    margin-right: 10px;
+}
+
+.lb-item:nth-child(1) .lb-rank { color: #ffd700; font-size: 1.5rem; } /* Gold */
+.lb-item:nth-child(2) .lb-rank { color: #c0c0c0; font-size: 1.4rem; } /* Silver */
+.lb-item:nth-child(3) .lb-rank { color: #cd7f32; font-size: 1.3rem; } /* Bronze */
+
+.lb-info {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+}
+
+.lb-score {
+    font-weight: bold;
+    color: #2ecc71; /* Green */
+    font-size: 1.1rem;
+}
+
+.lb-date {
+    font-size: 0.8rem;
+    color: rgba(255,255,255,0.6);
+}
+
+.no-scores {
+    text-align: center;
+    color: rgba(255,255,255,0.5);
+    margin-top: 50px;
+    font-style: italic;
+}
+
+/* Responsive adjustments */
+@media (max-width: 900px) {
+    .layout-wrapper {
+        flex-direction: column;
+        overflow-y: auto;
+    }
+    .leaderboard-panel {
+        width: 90%;
+        max-width: 600px;
+        height: auto;
+        min-height: 200px;
+        margin-top: 20px;
+    }
+    .game-container {
+        overflow-y: auto;
+        height: auto;
+        min-height: 100vh;
+    }
+}
+
 
 .grid-board {
   display: grid;
@@ -807,7 +1018,7 @@ onUnmounted(() => {
 .timer-box { background: rgba(0,0,0,0.5); padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.3); display: flex; align-items: center; font-size: 1.2rem; font-weight: bold; }
 .timer-box.urgent { color: #ff4444; border-color: #ff4444; animation: pulse 1s infinite; }
 @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
-.modal-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 100; backdrop-filter: blur(5px); }
+.modal-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 2000 !important; backdrop-filter: blur(5px); }
 .modal-content { background: white; color: #333; padding: 30px; border-radius: 16px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 4px solid #c0392b; }
 .pause-modal { border-color: #2c3e50; }
 .modal-content h2 { color: #c0392b; margin-top: 0; }
