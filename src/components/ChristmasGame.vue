@@ -44,8 +44,11 @@ const dragState = reactive({
 
 // Watch for Time Over
 watch(timeLeft, (newVal) => {
-  if (newVal <= 0 && !isGameOver.value) {
-    endGame()
+  if (newVal <= 0) {
+    if (timerInterval) clearInterval(timerInterval)
+    if (!isGameOver.value) {
+      endGame()
+    }
   }
 })
 
@@ -121,25 +124,25 @@ const startTimer = () => {
     if (!isPaused.value && hasStarted.value) {
       if (timeLeft.value > 0) {
         timeLeft.value--
-      }
-      
-      // Check for <= 0
-      if (timeLeft.value <= 0) {
-        endGame()
+        // Redundant check to ensure endGame triggers
+        if (timeLeft.value <= 0) {
+          endGame()
+        }
       }
     }
   }, 1000)
 }
 
 const endGame = () => {
+  isGameOver.value = true
   // Prevent double triggering
   if (isGameOver.value) return
   
   // 1. Stop timer immediately
-  clearInterval(timerInterval)
+  if (timerInterval) clearInterval(timerInterval)
   
   // 2. Set game over state immediately to update UI
-  isGameOver.value = true
+  isPaused.value = false // Ensure pause is off
   
   // 3. Save score safely
   try {
@@ -734,194 +737,265 @@ onUnmounted(() => {
 
     <div class="layout-wrapper">
 
-        <!-- Main Game Area -->
+                <!-- Main Game Area -->
 
-        <div class="game-area">
+                <div class="game-area">
 
-            <div class="header">
+                    <div class="header">
 
-              <div class="score-box" ref="scoreBoxRef">
+                      <div class="score-box" ref="scoreBoxRef">
 
-                <span class="label">SCORE</span>
+                        <span class="label">得分</span>
 
-                <span class="value">{{ score }}</span>
+                        <span class="value">{{ score }}</span>
 
-              </div>
+                      </div>
 
-              
+                      
 
-              <div class="controls">
+                      <div class="controls">
 
-                <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
+                        <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
 
-                <button class="icon-btn" @click="initGame" title="Restart">🔄</button>
+                        <button class="icon-btn" @click="initGame" title="重新开始">🔄</button>
 
-              </div>
+                      </div>
 
+        
 
+                      <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
 
-              <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
+                    </div>
 
-            </div>
+        
 
+                                <TransitionGroup 
 
+        
 
-            <TransitionGroup 
+                                  name="list" 
 
-              name="list" 
+        
 
-              tag="div" 
+                                  tag="div" 
 
-              class="grid-board" 
+        
 
-              :style="{ '--rows': ROWS, '--cols': COLS }"
+                                  class="grid-board" 
 
-              @before-leave="beforeLeave"
+        
 
-            >
+                                  :style="{ '--rows': ROWS, '--cols': COLS }"
 
-                <div
+        
 
-                  v-for="(item, index) in grid"
+                                  @before-leave="beforeLeave"
 
-                  :key="item.key"
+        
 
-                  class="grid-cell"
+                                >
 
-                  :data-index="index"
+        
 
-                  :class="{ 
+                                    <div
 
-                    selected: selectedIndex === index,
+        
 
-                    dragging: dragState.active && dragState.index === index,
+                                      v-for="(item, index) in grid"
 
-                    'special-cross': item.special === 'cross',
+        
 
-                    'special-color': item.special === 'color'
+                                      :key="item ? item.key : ('empty-' + index)"
 
-                  }"
+        
 
-                  :style="dragState.active && dragState.index === index 
+                                      class="grid-cell"
 
-                    ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
+        
 
-                    : {}"
+                                      :data-index="index"
 
-                  @pointerdown="onPointerDown(index, $event)"
+        
 
-                  @pointermove="onPointerMove"
+                                      :class="{ 
 
-                  @pointerup="onPointerUp"
+        
 
-                  @pointercancel="onPointerUp"
+                                        selected: selectedIndex === index,
 
-                >
+        
 
-                  <div class="icon">{{ item.type }}</div>
+                                        dragging: dragState.active && dragState.index === index,
 
-                  <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
+        
+
+                                        'special-cross': item && item.special === 'cross',
+
+        
+
+                                        'special-color': item && item.special === 'color',
+
+        
+
+                                        'empty-cell': !item
+
+        
+
+                                      }"
+
+        
+
+                                      :style="dragState.active && dragState.index === index 
+
+        
+
+                                        ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
+
+        
+
+                                        : {}"
+
+        
+
+                                      @pointerdown="item ? onPointerDown(index, $event) : null"
+
+        
+
+                                      @pointermove="onPointerMove"
+
+        
+
+                                      @pointerup="onPointerUp"
+
+        
+
+                                      @pointercancel="onPointerUp"
+
+        
+
+                                    >
+
+        
+
+                                      <template v-if="item">
+
+        
+
+                                        <div class="icon">{{ item.type }}</div>
+
+        
+
+                                        <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
+
+        
+
+                                      </template>
+
+        
+
+                                    </div>
+
+        
+
+                                </TransitionGroup>
 
                 </div>
 
-            </TransitionGroup>
+        
 
-        </div>
+                <!-- Leaderboard Sidebar -->
 
+                <div class="leaderboard-panel">
 
+                    <h3 class="lb-title">🎅 圣诞榜单 📜</h3>
 
-        <!-- Leaderboard Sidebar -->
+                    <div class="lb-list-container">
 
-        <div class="leaderboard-panel">
+                        <div v-if="leaderboard.length === 0" class="no-scores">
 
-            <h3 class="lb-title">🎅 Santa's List 📜</h3>
-
-            <div class="lb-list-container">
-
-                <div v-if="leaderboard.length === 0" class="no-scores">
-
-                    No scores yet. Play a game! 🎄
-
-                </div>
-
-                <ul v-else class="lb-list">
-
-                    <li v-for="(entry, idx) in leaderboard" :key="entry.id" class="lb-item">
-
-                        <div class="lb-rank">#{{ idx + 1 }}</div>
-
-                        <div class="lb-info">
-
-                            <span class="lb-score">{{ entry.score }} pts</span>
-
-                            <span class="lb-date">{{ entry.date }}</span>
+                            暂无记录。快来玩一局吧！ 🎄
 
                         </div>
 
-                    </li>
+                        <ul v-else class="lb-list">
 
-                </ul>
+                            <li v-for="(entry, idx) in leaderboard" :key="entry.id" class="lb-item">
+
+                                <div class="lb-rank">#{{ idx + 1 }}</div>
+
+                                <div class="lb-info">
+
+                                    <span class="lb-score">{{ entry.score }} 分</span>
+
+                                    <span class="lb-date">{{ entry.date }}</span>
+
+                                </div>
+
+                            </li>
+
+                        </ul>
+
+                    </div>
+
+                </div>
+
+                </div>
+
+        
+
+            <!-- Start Screen Modal -->
+
+            <div v-if="!hasStarted" class="modal-overlay">
+
+              <div class="modal-content welcome-modal">
+
+                <h1>🎄 圣诞消消乐 🎄</h1>
+
+                <p>消除节日图标，创造连击，冲击圣诞老人榜单！</p>
+
+                <button class="start-btn" @click="startGame">开始游戏 🎁</button>
+
+              </div>
 
             </div>
 
-        </div>
+        
 
-    </div>
+            <div v-if="isPaused && !isGameOver && hasStarted" class="modal-overlay">
 
+              <div class="modal-content pause-modal">
 
+                <h2>已暂停</h2>
 
-    <!-- Start Screen Modal -->
+                <button @click="togglePause">继续游戏</button>
 
-    <div v-if="!hasStarted" class="modal-overlay">
+              </div>
 
-      <div class="modal-content welcome-modal">
+            </div>
 
-        <h1>🎄 Christmas Match 3 🎄</h1>
+        
 
-        <p>Match festive icons, create combos, and reach the top of Santa's list!</p>
+            <div v-if="isGameOver" class="modal-overlay">
 
-        <button class="start-btn" @click="startGame">Start Game 🎁</button>
+              <div class="modal-content">
 
-      </div>
+                <h2>🎄 圣诞快乐! 🎄</h2>
 
-    </div>
+                <p>时间到!</p>
 
+                <div class="final-score">最终得分: {{ score }}</div>
 
+                <button @click="initGame">再来一局 🔄</button>
 
-    <div v-if="isPaused && !isGameOver && hasStarted" class="modal-overlay">
+              </div>
 
-      <div class="modal-content pause-modal">
+            </div>
 
-        <h2>PAUSED</h2>
+        
 
-        <button @click="togglePause">Resume</button>
+          </div>
 
-      </div>
-
-    </div>
-
-
-
-    <div v-if="isGameOver" class="modal-overlay">
-
-      <div class="modal-content">
-
-        <h2>🎄 Merry Christmas! 🎄</h2>
-
-        <p>Time's Up!</p>
-
-        <div class="final-score">Final Score: {{ score }}</div>
-
-        <button @click="initGame">Play Again 🔄</button>
-
-      </div>
-
-    </div>
-
-  </div>
-
-</template>
-
+        </template>
 
 
 <style scoped>
@@ -1382,7 +1456,7 @@ onUnmounted(() => {
 .timer-box { background: rgba(0,0,0,0.5); padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.3); display: flex; align-items: center; font-size: 1.2rem; font-weight: bold; }
 .timer-box.urgent { color: #ff4444; border-color: #ff4444; animation: pulse 1s infinite; }
 @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
-.modal-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 2000 !important; backdrop-filter: blur(5px); }
+.modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 9999 !important; backdrop-filter: blur(5px); }
 .modal-content { background: white; color: #333; padding: 30px; border-radius: 16px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 4px solid #c0392b; }
 .pause-modal { border-color: #2c3e50; }
 .modal-content h2 { color: #c0392b; margin-top: 0; }
