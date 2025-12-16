@@ -15,6 +15,7 @@ const score = ref(0)
 const timeLeft = ref(TIME_LIMIT)
 const isGameOver = ref(false)
 const isPaused = ref(false)
+const hasStarted = ref(false) // New state for start screen
 const selectedIndex = ref(null)
 const isProcessing = ref(false)
 let timerInterval = null
@@ -47,6 +48,12 @@ watch(timeLeft, (newVal) => {
     endGame()
   }
 })
+
+// Start Game Logic
+const startGame = () => {
+    hasStarted.value = true
+    initGame()
+}
 
 // Initialize Game
 const initGame = () => {
@@ -88,7 +95,7 @@ const initSnow = () => {
 }
 
 const togglePause = () => {
-  if (isGameOver.value) return
+  if (isGameOver.value || !hasStarted.value) return
   isPaused.value = !isPaused.value
 }
 
@@ -105,8 +112,21 @@ const createRandomItem = (typeOverride = null, special = null) => {
 const startTimer = () => {
   if (timerInterval) clearInterval(timerInterval)
   timerInterval = setInterval(() => {
-    if (!isPaused.value && !isGameOver.value) {
-       timeLeft.value--
+    // If somehow gameOver is true but interval is running, stop it
+    if (isGameOver.value) {
+      clearInterval(timerInterval)
+      return
+    }
+
+    if (!isPaused.value && hasStarted.value) {
+      if (timeLeft.value > 0) {
+        timeLeft.value--
+      }
+      
+      // Check for <= 0
+      if (timeLeft.value <= 0) {
+        endGame()
+      }
     }
   }, 1000)
 }
@@ -647,271 +667,615 @@ const onGlobalPointerUp = (e) => {
 }
 
 onMounted(() => {
+
   initSnow()
+
   loadLeaderboard()
-  initGame()
+
+  // initGame() // Removed to wait for user start
+
   window.addEventListener('pointerup', onGlobalPointerUp)
+
   window.addEventListener('touchend', onGlobalPointerUp)
+
 })
+
+
 
 onUnmounted(() => {
+
   clearInterval(timerInterval)
+
   window.removeEventListener('pointerup', onGlobalPointerUp)
+
   window.removeEventListener('touchend', onGlobalPointerUp)
+
 })
+
 </script>
 
+
+
 <template>
+
   <div class="game-container">
+
     <div class="snow-container">
+
         <div v-for="flake in snowflakes" :key="flake.id" class="snowflake" :style="flake.style"></div>
+
     </div>
+
+
 
     <!-- Flying Stars Layer -->
+
     <div class="effects-layer">
+
         <div 
+
             v-for="star in flyingItems" 
+
             :key="star.id" 
+
             class="flying-star"
+
             :style="star.style"
+
         >
+
             {{ star.icon }}
+
         </div>
+
     </div>
+
+
 
     <div class="layout-wrapper">
+
         <!-- Main Game Area -->
+
         <div class="game-area">
+
             <div class="header">
+
               <div class="score-box" ref="scoreBoxRef">
+
                 <span class="label">SCORE</span>
+
                 <span class="value">{{ score }}</span>
+
               </div>
+
               
+
               <div class="controls">
+
                 <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
+
                 <button class="icon-btn" @click="initGame" title="Restart">🔄</button>
+
               </div>
+
+
 
               <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
+
             </div>
+
+
 
             <TransitionGroup 
+
               name="list" 
+
               tag="div" 
+
               class="grid-board" 
+
               :style="{ '--rows': ROWS, '--cols': COLS }"
+
               @before-leave="beforeLeave"
+
             >
+
                 <div
+
                   v-for="(item, index) in grid"
+
                   :key="item.key"
+
                   class="grid-cell"
+
                   :data-index="index"
+
                   :class="{ 
+
                     selected: selectedIndex === index,
+
                     dragging: dragState.active && dragState.index === index,
+
                     'special-cross': item.special === 'cross',
+
                     'special-color': item.special === 'color'
+
                   }"
+
                   :style="dragState.active && dragState.index === index 
+
                     ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
+
                     : {}"
+
                   @pointerdown="onPointerDown(index, $event)"
+
                   @pointermove="onPointerMove"
+
                   @pointerup="onPointerUp"
+
                   @pointercancel="onPointerUp"
+
                 >
+
                   <div class="icon">{{ item.type }}</div>
+
                   <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
+
                 </div>
+
             </TransitionGroup>
+
         </div>
+
+
 
         <!-- Leaderboard Sidebar -->
+
         <div class="leaderboard-panel">
+
             <h3 class="lb-title">🎅 Santa's List 📜</h3>
+
             <div class="lb-list-container">
+
                 <div v-if="leaderboard.length === 0" class="no-scores">
+
                     No scores yet. Play a game! 🎄
+
                 </div>
+
                 <ul v-else class="lb-list">
+
                     <li v-for="(entry, idx) in leaderboard" :key="entry.id" class="lb-item">
+
                         <div class="lb-rank">#{{ idx + 1 }}</div>
+
                         <div class="lb-info">
+
                             <span class="lb-score">{{ entry.score }} pts</span>
+
                             <span class="lb-date">{{ entry.date }}</span>
+
                         </div>
+
                     </li>
+
                 </ul>
+
             </div>
+
         </div>
+
     </div>
 
-    <div v-if="isPaused && !isGameOver" class="modal-overlay">
-      <div class="modal-content pause-modal">
-        <h2>PAUSED</h2>
-        <button @click="togglePause">Resume</button>
+
+
+    <!-- Start Screen Modal -->
+
+    <div v-if="!hasStarted" class="modal-overlay">
+
+      <div class="modal-content welcome-modal">
+
+        <h1>🎄 Christmas Match 3 🎄</h1>
+
+        <p>Match festive icons, create combos, and reach the top of Santa's list!</p>
+
+        <button class="start-btn" @click="startGame">Start Game 🎁</button>
+
       </div>
+
     </div>
+
+
+
+    <div v-if="isPaused && !isGameOver && hasStarted" class="modal-overlay">
+
+      <div class="modal-content pause-modal">
+
+        <h2>PAUSED</h2>
+
+        <button @click="togglePause">Resume</button>
+
+      </div>
+
+    </div>
+
+
 
     <div v-if="isGameOver" class="modal-overlay">
+
       <div class="modal-content">
+
         <h2>🎄 Merry Christmas! 🎄</h2>
+
         <p>Time's Up!</p>
+
         <div class="final-score">Final Score: {{ score }}</div>
+
         <button @click="initGame">Play Again 🔄</button>
+
       </div>
+
     </div>
+
   </div>
+
 </template>
 
+
+
 <style scoped>
+
 .game-container {
+
   position: relative;
+
   width: 100vw;
+
   height: 100vh;
+
   background: linear-gradient(to bottom, #0f2027, #203a43, #2c5364);
+
   display: flex;
+
   flex-direction: column;
+
   align-items: center;
+
   justify-content: center;
+
   overflow: hidden;
+
   color: white;
+
   touch-action: none;
+
 }
+
+
 
 .layout-wrapper {
+
     display: flex;
+
     gap: 2rem;
+
     align-items: center;
+
     justify-content: center;
+
     width: 100%;
+
     max-width: 1200px;
+
     height: 100%;
+
     padding: 20px;
+
     flex-direction: row-reverse; /* This will put leaderboard on the left */
+
 }
+
+
 
 .game-area {
+
     display: flex;
+
     flex-direction: column;
+
     align-items: center;
+
 }
+
+
 
 /* Leaderboard Styles */
+
 .leaderboard-panel {
+
     background: rgba(255, 255, 255, 0.1);
+
     backdrop-filter: blur(10px);
+
     border: 2px solid rgba(212, 175, 55, 0.5); /* Gold border */
+
     border-radius: 16px;
+
     padding: 20px;
+
     width: 300px;
+
     height: min(600px, 80vh);
+
     display: flex;
+
     flex-direction: column;
+
     box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+
 }
+
+
 
 .lb-title {
+
     text-align: center;
+
     color: #ffd700;
+
     margin: 0 0 15px 0;
+
     font-size: 1.5rem;
+
     text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+
     border-bottom: 2px dashed rgba(255,255,255,0.2);
+
     padding-bottom: 10px;
+
 }
+
+
 
 .lb-list-container {
+
     flex: 1;
+
     overflow-y: auto;
+
     /* Custom Scrollbar */
+
     scrollbar-width: thin;
+
     scrollbar-color: rgba(255,255,255,0.3) transparent;
+
 }
+
+
 
 .lb-list-container::-webkit-scrollbar { width: 6px; }
+
 .lb-list-container::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.3); border-radius: 3px; }
 
+
+
 .lb-list {
+
     list-style: none;
+
     padding: 0;
+
     margin: 0;
+
 }
+
+
 
 .lb-item {
+
     display: flex;
+
     align-items: center;
+
     background: rgba(0,0,0,0.2);
+
     margin-bottom: 8px;
+
     padding: 10px;
+
     border-radius: 8px;
+
     border: 1px solid rgba(255,255,255,0.05);
+
     transition: transform 0.2s;
+
 }
+
+
 
 .lb-item:hover {
+
     background: rgba(255,255,255,0.1);
+
     transform: translateX(5px);
+
 }
+
+
 
 .lb-rank {
+
     font-size: 1.2rem;
+
     font-weight: bold;
+
     color: #e74c3c; /* Red */
+
     width: 40px;
+
     text-align: center;
+
     margin-right: 10px;
+
 }
+
+
 
 .lb-item:nth-child(1) .lb-rank { color: #ffd700; font-size: 1.5rem; } /* Gold */
+
 .lb-item:nth-child(2) .lb-rank { color: #c0c0c0; font-size: 1.4rem; } /* Silver */
+
 .lb-item:nth-child(3) .lb-rank { color: #cd7f32; font-size: 1.3rem; } /* Bronze */
 
+
+
 .lb-info {
+
     display: flex;
+
     flex-direction: column;
+
     flex: 1;
+
 }
+
+
 
 .lb-score {
+
     font-weight: bold;
+
     color: #2ecc71; /* Green */
+
     font-size: 1.1rem;
+
 }
+
+
 
 .lb-date {
+
     font-size: 0.8rem;
+
     color: rgba(255,255,255,0.6);
+
 }
+
+
 
 .no-scores {
+
     text-align: center;
+
     color: rgba(255,255,255,0.5);
+
     margin-top: 50px;
+
     font-style: italic;
+
 }
 
+
+
 /* Responsive adjustments */
+
 @media (max-width: 900px) {
+
     .layout-wrapper {
+
         flex-direction: column;
+
         overflow-y: auto;
+
     }
+
     .leaderboard-panel {
+
         width: 90%;
+
         max-width: 600px;
+
         height: auto;
+
         min-height: 200px;
+
         margin-top: 20px;
+
     }
+
     .game-container {
+
         overflow-y: auto;
+
         height: auto;
+
         min-height: 100vh;
+
     }
+
 }
+
+
+
+.welcome-modal h1 {
+
+  color: #c0392b;
+
+  font-size: 2.5rem;
+
+  margin-bottom: 10px;
+
+  text-shadow: 2px 2px 0px rgba(0,0,0,0.1);
+
+}
+
+
+
+.welcome-modal p {
+
+  font-size: 1.2rem;
+
+  color: #555;
+
+  margin-bottom: 30px;
+
+}
+
+
+
+.start-btn {
+
+  font-size: 1.5rem;
+
+  padding: 15px 40px;
+
+  background: linear-gradient(to bottom, #2ecc71, #27ae60);
+
+  border: none;
+
+  border-bottom: 4px solid #219150;
+
+  box-shadow: 0 4px 15px rgba(46, 204, 113, 0.4);
+
+  transition: all 0.2s;
+
+}
+
+
+
+.start-btn:hover {
+
+  background: linear-gradient(to bottom, #27ae60, #219150);
+
+  transform: translateY(2px);
+
+  border-bottom-width: 2px;
+
+  box-shadow: 0 2px 10px rgba(46, 204, 113, 0.3);
+
+}
+
 
 
 .grid-board {
