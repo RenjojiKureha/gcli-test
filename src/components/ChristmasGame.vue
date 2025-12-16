@@ -417,33 +417,97 @@ const findAndRemoveMatches = async (userSwapIndices = [], initial = false) => {
   if (groups.length === 0) return false
 
   const toExplode = new Set()
+  // Collect all indices to explode from all match groups
+  groups.forEach(g => g.forEach(x => toExplode.add(x.index)))
+
   const bombsToSpawn = []
 
-  for (const group of groups) {
-    group.forEach(g => toExplode.add(g.index))
-    if (initial) continue 
-    const len = group.length
-    if (len >= 4) {
-      let spawnIndex = group[0].index 
-      const relevant = group.filter(g => userSwapIndices.includes(g.index))
-      if (relevant.length > 0) spawnIndex = relevant[0].index
-      else spawnIndex = group[Math.floor(len/2)].index
-      
-      const specialType = len >= 5 ? 'color' : 'cross'
-      const existing = bombsToSpawn.find(b => b.index === spawnIndex)
-      if (existing) {
-        if (specialType === 'color') existing.type = 'color'
-      } else {
+  if (!initial) {
+    // CLUSTERING LOGIC: Group connected matched items
+    const processedIndices = new Set()
+    const clusters = []
+    
+    const getCoords = (idx) => ({ r: Math.floor(idx / COLS), c: idx % COLS })
+
+    for (const idx of toExplode) {
+      if (processedIndices.has(idx)) continue
+
+      const type = grid.value[idx].type
+      const clusterIndices = []
+      const queue = [idx]
+      processedIndices.add(idx)
+      clusterIndices.push(idx)
+
+      let head = 0
+      while (head < queue.length) {
+        const curr = queue[head++]
+        const { r, c } = getCoords(curr)
+
+        // Check 4 neighbors
+        const neighbors = []
+        if (r > 0) neighbors.push((r - 1) * COLS + c) // Up
+        if (r < ROWS - 1) neighbors.push((r + 1) * COLS + c) // Down
+        if (c > 0) neighbors.push(r * COLS + c - 1) // Left
+        if (c < COLS - 1) neighbors.push(r * COLS + c + 1) // Right
+
+        for (const n of neighbors) {
+          if (toExplode.has(n) && !processedIndices.has(n)) {
+             // Verify type match to be part of same cluster
+             if (grid.value[n].type === type) {
+               processedIndices.add(n)
+               clusterIndices.push(n)
+               queue.push(n)
+             }
+          }
+        }
+      }
+      clusters.push({ indices: clusterIndices, type })
+    }
+
+    // Determine bombs based on cluster size
+    for (const cluster of clusters) {
+      const len = cluster.indices.length
+      if (len >= 4) {
+        let spawnIndex = cluster.indices[0]
+        
+        // 1. Prioritize user interaction point
+        const relevant = cluster.indices.filter(idx => userSwapIndices.includes(idx))
+        if (relevant.length > 0) {
+          spawnIndex = relevant[0]
+        } else {
+           // 2. Find "center" (index with most connections within cluster)
+           let bestIdx = cluster.indices[0]
+           let maxNeighbors = -1
+           
+           for (const idx of cluster.indices) {
+               let count = 0
+               const { r, c } = getCoords(idx)
+               const neighbors = [
+                   (r - 1) * COLS + c, (r + 1) * COLS + c,
+                   r * COLS + c - 1, r * COLS + c + 1
+               ]
+               for (const n of neighbors) {
+                   if (cluster.indices.includes(n)) count++
+               }
+               if (count > maxNeighbors) {
+                   maxNeighbors = count
+                   bestIdx = idx
+               }
+           }
+           spawnIndex = bestIdx
+        }
+
+        // 5+ items -> Color Bomb (Rainbow), 4 items -> Cross Bomb
+        const specialType = len >= 5 ? 'color' : 'cross'
+        
         bombsToSpawn.push({
           index: spawnIndex,
           type: specialType,
-          itemType: specialType === 'color' ? '🌈' : group[0].type
+          itemType: specialType === 'color' ? '🌈' : cluster.type
         })
       }
     }
-  }
-
-  if (!initial) {
+    
     score.value += toExplode.size * 10
   }
 
