@@ -423,10 +423,19 @@ const executeExplosions = async (indicesSet) => {
         const c = idx % COLS
         for (let i = 0; i < COLS; i++) {
           const target = r * COLS + i
+          const targetItem = grid.value[target]
+          // Don't blow up other bombs recursively or rainbows blindly if desired, 
+          // but specifically protecting Rainbows from Cross bombs here:
+          if (targetItem && targetItem.special === 'color') continue
+
           if (!processed.has(target)) nextWave.push(target)
         }
         for (let i = 0; i < ROWS; i++) {
           const target = i * COLS + c
+          const targetItem = grid.value[target]
+          // Protect Rainbows
+          if (targetItem && targetItem.special === 'color') continue
+          
           if (!processed.has(target)) nextWave.push(target)
         }
       }
