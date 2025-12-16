@@ -1,11 +1,11 @@
 <script setup>
-import { ref, onMounted, onUnmounted, reactive } from 'vue'
+import { ref, onMounted, onUnmounted, reactive, nextTick } from 'vue'
 
 // Game Constants
 const ROWS = 12
 const COLS = 12
 const GRID_SIZE = ROWS * COLS
-const ICONS = ['🎄', '🎅', '🎁', '🔔', '❄️', '🦌', '🍪']
+const ICONS = ['🎄', '🎅', '🎁', '🔔', '❄️', '🦌']
 const MATCH_MIN = 3
 const TIME_LIMIT = 120
 
@@ -20,7 +20,12 @@ const isProcessing = ref(false)
 let timerInterval = null
 let uniqueIdCounter = 0
 
-// Snow State (Static generation to prevent re-render jitter)
+// Animation Refs
+const scoreBoxRef = ref(null)
+const flyingItems = ref([])
+let flyIdCounter = 0
+
+// Snow State
 const snowflakes = ref([])
 
 // Drag State
@@ -44,19 +49,19 @@ const initGame = () => {
   selectedIndex.value = null
   isProcessing.value = false
   uniqueIdCounter = 0
+  flyingItems.value = []
   
   // Fill grid
   for (let i = 0; i < GRID_SIZE; i++) {
     grid.value.push(createRandomItem())
   }
   
-  // Resolve initial matches
+  // Resolve initial matches immediately
   resolveMatchesRecursive(true)
 
   startTimer()
 }
 
-// Snow Generation (Run once)
 const initSnow = () => {
   snowflakes.value = Array.from({ length: 80 }).map((_, i) => ({
     id: i,
@@ -77,11 +82,12 @@ const togglePause = () => {
   isPaused.value = !isPaused.value
 }
 
-const createRandomItem = () => {
-  const type = ICONS[Math.floor(Math.random() * ICONS.length)]
+const createRandomItem = (typeOverride = null, special = null) => {
+  const type = typeOverride || ICONS[Math.floor(Math.random() * ICONS.length)]
   return {
     id: uniqueIdCounter++,
     type,
+    special,
     key: uniqueIdCounter
   }
 }
@@ -103,53 +109,41 @@ const endGame = () => {
   isGameOver.value = true
 }
 
-// --- Interaction: Drag & Drop (Visual Follow) ---
+// --- Interaction ---
 
 const onPointerDown = (index, e) => {
   if (isGameOver.value || isProcessing.value || isPaused.value) return
-  
-  // Set drag state
   dragState.index = index
   dragState.startX = e.clientX
   dragState.startY = e.clientY
   dragState.dx = 0
   dragState.dy = 0
   dragState.active = true
-  
-  // Capture pointer to track outside window if needed (mostly for mouse)
   e.target.setPointerCapture(e.pointerId)
 }
 
 const onPointerMove = (e) => {
   if (!dragState.active) return
-  
   dragState.dx = e.clientX - dragState.startX
   dragState.dy = e.clientY - dragState.startY
 }
 
 const onPointerUp = (e) => {
   if (!dragState.active) return
-  
   const { index, dx, dy } = dragState
-  const moveThreshold = 30 // pixels to count as a move
+  const moveThreshold = 30
   
-  // Reset drag visual immediately so it snaps back or swaps
   dragState.active = false
   dragState.dx = 0
   dragState.dy = 0
   e.target.releasePointerCapture(e.pointerId)
 
-  // Check if it was a drag or a click
   if (Math.abs(dx) > moveThreshold || Math.abs(dy) > moveThreshold) {
-    // It's a drag
     let targetIndex = -1
-    
     if (Math.abs(dx) > Math.abs(dy)) {
-      // Horizontal
       if (dx > 0) targetIndex = index + 1
       else targetIndex = index - 1
     } else {
-      // Vertical
       if (dy > 0) targetIndex = index + COLS
       else targetIndex = index - COLS
     }
@@ -157,14 +151,10 @@ const onPointerUp = (e) => {
     if (isValidNeighbor(index, targetIndex)) {
       handleSwapAttempt(index, targetIndex)
     }
-    
-    selectedIndex.value = null // Clear selection after drag
+    selectedIndex.value = null
   } else {
-    // It's a click/tap
     handleItemClick(index)
   }
-  
-  // Reset State
   dragState.index = null
 }
 
@@ -178,35 +168,53 @@ const isValidNeighbor = (idx1, idx2) => {
 }
 
 const handleItemClick = (index) => {
-  // If nothing selected, select
   if (selectedIndex.value === null) {
     selectedIndex.value = index
     return
   }
-
-  // If clicked same, deselect
   if (selectedIndex.value === index) {
     selectedIndex.value = null
     return
   }
-
-  // Check adjacency
   if (isValidNeighbor(selectedIndex.value, index)) {
     handleSwapAttempt(selectedIndex.value, index)
     selectedIndex.value = null
   } else {
-    // Select new
     selectedIndex.value = index
   }
 }
 
 const handleSwapAttempt = async (idx1, idx2) => {
+  const item1 = grid.value[idx1]
+  const item2 = grid.value[idx2]
+
+  if (!item1 || !item2) return
+
+  // Color Bomb Interaction
+  if (item1.special === 'color' || item2.special === 'color') {
+    const colorBombIdx = item1.special === 'color' ? idx1 : idx2
+    const targetIdx = item1.special === 'color' ? idx2 : idx1
+    const targetItem = grid.value[targetIdx]
+
+    await swap(idx1, idx2)
+    
+    if (targetItem.special === 'color') {
+      await triggerBoardClear()
+    } else {
+      await triggerColorClear(targetItem.type, colorBombIdx)
+    }
+    
+    await processGravityAndMatches()
+    return
+  }
+
+  // Normal Swap
   await swap(idx1, idx2)
-  const hasMatch = await findAndRemoveMatches()
+  const hasMatch = await findAndRemoveMatches([idx1, idx2]) 
+  
   if (hasMatch) {
     await processGravityAndMatches()
   } else {
-    // Swap back
     await new Promise(r => setTimeout(r, 300))
     await swap(idx1, idx2)
   }
@@ -219,59 +227,241 @@ const swap = async (idx1, idx2) => {
   await new Promise(r => setTimeout(r, 300))
 }
 
-// Match Logic
-const findMatches = () => {
-  let matchedIndices = new Set()
+// --- Animation: Flying Stars ---
+
+const spawnFlyingStar = (gridIndex, iconType) => {
+  const cellEl = document.querySelector(`[data-index="${gridIndex}"]`)
+  const scoreEl = scoreBoxRef.value
+  
+  if (!cellEl || !scoreEl) return
+
+  const startRect = cellEl.getBoundingClientRect()
+  const endRect = scoreEl.getBoundingClientRect()
+
+  const startX = startRect.left + startRect.width / 2
+  const startY = startRect.top + startRect.height / 2
+  const endX = endRect.left + endRect.width / 2
+  const endY = endRect.top + endRect.height / 2
+
+  const flyId = flyIdCounter++
+  
+  // Use reactive to ensure updates propagate
+  const star = reactive({
+    id: flyId,
+    icon: '⭐',
+    style: {
+      left: `${startX}px`,
+      top: `${startY}px`,
+      transform: 'translate(-50%, -50%) scale(1)',
+      opacity: 1
+    }
+  })
+
+  flyingItems.value.push(star)
+
+  // Use simple setTimeout to trigger the move in the next "frame" logic
+  setTimeout(() => {
+    const target = flyingItems.value.find(s => s.id === flyId)
+    if (target) {
+        target.style.left = `${endX}px`
+        target.style.top = `${endY}px`
+        target.style.transform = 'translate(-50%, -50%) scale(0.5) rotate(360deg)'
+        target.style.opacity = 0
+    }
+  }, 50) 
+
+  setTimeout(() => {
+    flyingItems.value = flyingItems.value.filter(s => s.id !== flyId)
+  }, 800)
+}
+
+
+// --- Matching & Explosion ---
+
+const findMatchGroups = () => {
+  const groups = []
   // Horizontal
   for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS - 2; c++) {
-      const i1 = r * COLS + c
-      const i2 = r * COLS + c + 1
-      const i3 = r * COLS + c + 2
-      if (grid.value[i1] && grid.value[i2] && grid.value[i3] &&
-          grid.value[i1].type === grid.value[i2].type && 
-          grid.value[i1].type === grid.value[i3].type) {
-        matchedIndices.add(i1); matchedIndices.add(i2); matchedIndices.add(i3);
-        let k = 3
-        while (c + k < COLS && grid.value[r * COLS + c + k] && grid.value[r * COLS + c + k].type === grid.value[i1].type) {
-          matchedIndices.add(r * COLS + c + k)
-          k++
+    let match = []
+    for (let c = 0; c < COLS; c++) {
+      const idx = r * COLS + c
+      const item = grid.value[idx]
+      const canMatch = item && item.special !== 'color'
+      if (canMatch) {
+        if (match.length === 0 || item.type === match[0].type) {
+          match.push({ index: idx, type: item.type })
+        } else {
+          if (match.length >= 3) groups.push([...match])
+          match = [{ index: idx, type: item.type }]
         }
+      } else {
+        if (match.length >= 3) groups.push([...match])
+        match = []
       }
     }
+    if (match.length >= 3) groups.push([...match])
   }
   // Vertical
   for (let c = 0; c < COLS; c++) {
-    for (let r = 0; r < ROWS - 2; r++) {
-      const i1 = r * COLS + c
-      const i2 = (r + 1) * COLS + c
-      const i3 = (r + 2) * COLS + c
-      if (grid.value[i1] && grid.value[i2] && grid.value[i3] &&
-          grid.value[i1].type === grid.value[i2].type && 
-          grid.value[i1].type === grid.value[i3].type) {
-        matchedIndices.add(i1); matchedIndices.add(i2); matchedIndices.add(i3);
-        let k = 3
-        while (r + k < ROWS && grid.value[(r + k) * COLS + c] && grid.value[(r + k) * COLS + c].type === grid.value[i1].type) {
-          matchedIndices.add((r + k) * COLS + c)
-          k++
+    let match = []
+    for (let r = 0; r < ROWS; r++) {
+      const idx = r * COLS + c
+      const item = grid.value[idx]
+      const canMatch = item && item.special !== 'color'
+      if (canMatch) {
+        if (match.length === 0 || item.type === match[0].type) {
+          match.push({ index: idx, type: item.type })
+        } else {
+          if (match.length >= 3) groups.push([...match])
+          match = [{ index: idx, type: item.type }]
+        }
+      } else {
+        if (match.length >= 3) groups.push([...match])
+        match = []
+      }
+    }
+    if (match.length >= 3) groups.push([...match])
+  }
+  return groups
+}
+
+const executeExplosions = async (indicesSet) => {
+  let activeWave = Array.from(indicesSet)
+  const processed = new Set()
+  
+  while (activeWave.length > 0) {
+    const nextWave = []
+    const currentWaveIndices = []
+
+    for (const idx of activeWave) {
+      if (processed.has(idx)) continue
+      processed.add(idx)
+
+      const item = grid.value[idx]
+      if (!item) continue
+
+      currentWaveIndices.push(idx)
+
+      if (item.special === 'cross') {
+        const r = Math.floor(idx / COLS)
+        const c = idx % COLS
+        for (let i = 0; i < COLS; i++) {
+          const target = r * COLS + i
+          if (!processed.has(target)) nextWave.push(target)
+        }
+        for (let i = 0; i < ROWS; i++) {
+          const target = i * COLS + c
+          if (!processed.has(target)) nextWave.push(target)
         }
       }
     }
+
+    if (currentWaveIndices.length > 6) {
+      currentWaveIndices.sort((a, b) => a - b)
+      const chunkSize = 4
+      for (let i = 0; i < currentWaveIndices.length; i += chunkSize) {
+        const chunk = currentWaveIndices.slice(i, i + chunkSize)
+        chunk.forEach(idx => {
+            const item = grid.value[idx]
+            if (item) spawnFlyingStar(idx, item.type)
+            grid.value[idx] = null
+        })
+        await new Promise(r => setTimeout(r, 30))
+      }
+    } else {
+      currentWaveIndices.forEach(idx => {
+          const item = grid.value[idx]
+          if (item) spawnFlyingStar(idx, item.type)
+          grid.value[idx] = null
+      })
+      if (nextWave.length > 0) {
+        await new Promise(r => setTimeout(r, 150))
+      }
+    }
+    activeWave = nextWave
   }
-  return Array.from(matchedIndices).sort((a, b) => a - b)
 }
 
-const findAndRemoveMatches = async (initial = false) => {
-  const matches = findMatches()
-  if (matches.length > 0) {
-    if (!initial) score.value += matches.length * 10
-    for (const idx of matches) grid.value[idx] = null 
-    await new Promise(r => setTimeout(r, 300))
-    applyGravity()
-    await new Promise(r => setTimeout(r, 500))
-    return true
+const triggerColorClear = async (type, bombIndex) => {
+  isProcessing.value = true
+  const toExplode = new Set([bombIndex]) 
+  for (let i = 0; i < GRID_SIZE; i++) {
+    if (grid.value[i] && (grid.value[i].type === type || grid.value[i].special === 'color')) {
+      toExplode.add(i)
+    }
   }
-  return false
+  await executeExplosions(toExplode)
+  score.value += toExplode.size * 20
+  await new Promise(r => setTimeout(r, 300))
+  applyGravity()
+  await new Promise(r => setTimeout(r, 500))
+  isProcessing.value = false
+}
+
+const triggerBoardClear = async () => {
+  isProcessing.value = true
+  const toExplode = new Set()
+  for (let i = 0; i < GRID_SIZE; i++) {
+    if (grid.value[i]) toExplode.add(i)
+  }
+  await executeExplosions(toExplode)
+  score.value += 500
+  await new Promise(r => setTimeout(r, 300))
+  applyGravity()
+  await new Promise(r => setTimeout(r, 500))
+  isProcessing.value = false
+}
+
+const findAndRemoveMatches = async (userSwapIndices = [], initial = false) => {
+  const groups = findMatchGroups()
+  if (groups.length === 0) return false
+
+  const toExplode = new Set()
+  const bombsToSpawn = []
+
+  for (const group of groups) {
+    group.forEach(g => toExplode.add(g.index))
+    if (initial) continue 
+    const len = group.length
+    if (len >= 4) {
+      let spawnIndex = group[0].index 
+      const relevant = group.filter(g => userSwapIndices.includes(g.index))
+      if (relevant.length > 0) spawnIndex = relevant[0].index
+      else spawnIndex = group[Math.floor(len/2)].index
+      
+      const specialType = len >= 5 ? 'color' : 'cross'
+      const existing = bombsToSpawn.find(b => b.index === spawnIndex)
+      if (existing) {
+        if (specialType === 'color') existing.type = 'color'
+      } else {
+        bombsToSpawn.push({
+          index: spawnIndex,
+          type: specialType,
+          itemType: specialType === 'color' ? '🌈' : group[0].type
+        })
+      }
+    }
+  }
+
+  if (!initial) {
+    score.value += toExplode.size * 10
+  }
+
+  if (initial) {
+    toExplode.forEach(idx => grid.value[idx] = null)
+  } else {
+    await executeExplosions(toExplode)
+  }
+
+  await new Promise(r => setTimeout(r, 100))
+
+  for (const b of bombsToSpawn) {
+    grid.value[b.index] = createRandomItem(b.itemType, b.type)
+  }
+
+  applyGravity()
+  await new Promise(r => setTimeout(r, 500))
+  return true
 }
 
 const applyGravity = () => {
@@ -296,9 +486,13 @@ const applyGravity = () => {
 const processGravityAndMatches = async () => {
   isProcessing.value = true
   let keepChecking = true
-  while (keepChecking) {
-    const found = await findAndRemoveMatches()
+  let safetyCounter = 0
+  const MAX_CASCADE = 20
+  while (keepChecking && safetyCounter < MAX_CASCADE) {
+    await new Promise(r => setTimeout(r, 50))
+    const found = await findAndRemoveMatches([], false)
     if (!found) keepChecking = false
+    safetyCounter++
   }
   isProcessing.value = false
 }
@@ -308,10 +502,13 @@ const resolveMatchesRecursive = (initial = false) => {
   let attempts = 0
   const MAX_ATTEMPTS = 50
   while (loop && attempts < MAX_ATTEMPTS) {
-    const matches = findMatches()
-    if (matches.length === 0) loop = false
-    else {
-      for (const idx of matches) grid.value[idx] = null
+    const groups = findMatchGroups()
+    if (groups.length === 0) {
+      loop = false
+    } else {
+      const toRemove = new Set()
+      groups.forEach(g => g.forEach(x => toRemove.add(x.index)))
+      for (const idx of toRemove) grid.value[idx] = null
       applyGravity()
       attempts++
     }
@@ -326,48 +523,56 @@ const beforeLeave = (el) => {
   el.style.height = height
 }
 
+const onGlobalPointerUp = (e) => {
+   if (dragState.active) {
+     onPointerUp(e)
+   }
+}
+
 onMounted(() => {
   initSnow()
   initGame()
-  // Global pointer move/up isn't strictly necessary if we use setPointerCapture, 
-  // but good for safety. Here we stick to element-based capture logic below.
+  window.addEventListener('pointerup', onGlobalPointerUp)
+  window.addEventListener('touchend', onGlobalPointerUp)
 })
 
 onUnmounted(() => {
   clearInterval(timerInterval)
+  window.removeEventListener('pointerup', onGlobalPointerUp)
+  window.removeEventListener('touchend', onGlobalPointerUp)
 })
 </script>
 
 <template>
   <div class="game-container">
     <div class="snow-container">
-        <!-- Render from static snowflakes array -->
+        <div v-for="flake in snowflakes" :key="flake.id" class="snowflake" :style="flake.style"></div>
+    </div>
+
+    <!-- Flying Stars Layer -->
+    <div class="effects-layer">
         <div 
-          v-for="flake in snowflakes" 
-          :key="flake.id" 
-          class="snowflake" 
-          :style="flake.style"
-        ></div>
+            v-for="star in flyingItems" 
+            :key="star.id" 
+            class="flying-star"
+            :style="star.style"
+        >
+            {{ star.icon }}
+        </div>
     </div>
 
     <div class="header">
-      <div class="score-box">
+      <div class="score-box" ref="scoreBoxRef">
         <span class="label">SCORE</span>
         <span class="value">{{ score }}</span>
       </div>
       
       <div class="controls">
-        <button class="icon-btn" @click="togglePause">
-           {{ isPaused ? '▶️' : '⏸️' }}
-        </button>
-        <button class="icon-btn" @click="initGame" title="Restart">
-           🔄
-        </button>
+        <button class="icon-btn" @click="togglePause">{{ isPaused ? '▶️' : '⏸️' }}</button>
+        <button class="icon-btn" @click="initGame" title="Restart">🔄</button>
       </div>
 
-      <div class="timer-box" :class="{ urgent: timeLeft < 30 }">
-        ⏳ {{ timeLeft }}s
-      </div>
+      <div class="timer-box" :class="{ urgent: timeLeft < 30 }">⏳ {{ timeLeft }}s</div>
     </div>
 
     <TransitionGroup 
@@ -381,9 +586,12 @@ onUnmounted(() => {
           v-for="(item, index) in grid"
           :key="item.key"
           class="grid-cell"
+          :data-index="index"
           :class="{ 
             selected: selectedIndex === index,
-            dragging: dragState.active && dragState.index === index 
+            dragging: dragState.active && dragState.index === index,
+            'special-cross': item.special === 'cross',
+            'special-color': item.special === 'color'
           }"
           :style="dragState.active && dragState.index === index 
             ? { transform: `translate(${dragState.dx}px, ${dragState.dy}px)`, zIndex: 100 } 
@@ -394,10 +602,10 @@ onUnmounted(() => {
           @pointercancel="onPointerUp"
         >
           <div class="icon">{{ item.type }}</div>
+          <div v-if="item.special === 'cross'" class="overlay-cross">💣</div>
         </div>
     </TransitionGroup>
 
-    <!-- Pause Overlay -->
     <div v-if="isPaused && !isGameOver" class="modal-overlay">
       <div class="modal-content pause-modal">
         <h2>PAUSED</h2>
@@ -405,7 +613,6 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Game Over Modal -->
     <div v-if="isGameOver" class="modal-overlay">
       <div class="modal-content">
         <h2>🎄 Merry Christmas! 🎄</h2>
@@ -429,7 +636,7 @@ onUnmounted(() => {
   justify-content: center;
   overflow: hidden;
   color: white;
-  touch-action: none; /* Prevent scroll */
+  touch-action: none;
 }
 
 .grid-board {
@@ -459,20 +666,35 @@ onUnmounted(() => {
   user-select: none;
   font-size: clamp(1rem, 2.5vw, 2rem);
   z-index: 1;
-  /* Will-change helps performance */
   will-change: transform;
+  position: relative;
 }
 
-/* While dragging, disable transition so it follows mouse instantly */
+.special-cross {
+  background: rgba(255, 100, 100, 0.4);
+  box-shadow: 0 0 10px red;
+  animation: pulse-border 1.5s infinite;
+}
+.special-color {
+  background: radial-gradient(circle, rgba(255,0,0,0.5) 0%, rgba(0,255,0,0.5) 50%, rgba(0,0,255,0.5) 100%);
+  box-shadow: 0 0 15px white;
+  animation: spin-bg 3s linear infinite;
+}
+
+.overlay-cross {
+  position: absolute;
+  font-size: 0.8em;
+  bottom: 2px;
+  right: 2px;
+}
+
 .grid-cell.dragging {
   transition: none !important;
   box-shadow: 0 0 15px rgba(255, 255, 255, 0.6);
   background: rgba(255, 255, 255, 0.4);
 }
 
-.grid-cell:hover {
-  background: rgba(255, 255, 255, 0.3);
-}
+.grid-cell:hover { background: rgba(255, 255, 255, 0.3); }
 
 .grid-cell.selected {
   background: rgba(255, 215, 0, 0.4);
@@ -481,149 +703,54 @@ onUnmounted(() => {
   z-index: 10;
 }
 
-.icon {
-  filter: drop-shadow(0 2px 2px rgba(0,0,0,0.3));
+.icon { filter: drop-shadow(0 2px 2px rgba(0,0,0,0.3)); }
+
+.list-move, .list-enter-active, .list-leave-active { transition: all 0.5s ease; }
+.list-enter-from, .list-leave-to { opacity: 0; transform: scale(0.01); }
+.list-leave-active { position: absolute; z-index: 0; }
+
+@keyframes pulse-border {
+  0% { box-shadow: 0 0 5px red; }
+  50% { box-shadow: 0 0 15px red; }
+  100% { box-shadow: 0 0 5px red; }
 }
 
-/* Animations */
-.list-move,
-.list-enter-active,
-.list-leave-active {
-  transition: all 0.5s ease;
+@keyframes spin-bg {
+  0% { filter: hue-rotate(0deg); }
+  100% { filter: hue-rotate(360deg); }
 }
 
-.list-enter-from,
-.list-leave-to {
-  opacity: 0;
-  transform: scale(0.01);
+/* Flying Star Styles */
+.effects-layer {
+    position: fixed;
+    top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 999;
+}
+.flying-star {
+    position: absolute;
+    font-size: 1.5rem;
+    transition: all 0.8s cubic-bezier(0.19, 1, 0.22, 1);
+    filter: drop-shadow(0 0 5px gold);
+    pointer-events: none;
 }
 
-.list-leave-active {
-  position: absolute;
-  z-index: 0; 
-}
-
-/* Header */
-.header {
-  display: flex;
-  gap: 20px;
-  margin-bottom: 20px;
-  z-index: 5;
-  align-items: center;
-}
-
-.controls {
-  display: flex;
-  gap: 10px;
-}
-
-.icon-btn {
-  background: rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  color: white;
-  font-size: 1.5rem;
-  padding: 8px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background 0.2s;
-}
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.4);
-}
-
-.score-box {
-  background: linear-gradient(135deg, #d4af37, #f7e98e, #d4af37);
-  padding: 8px 16px;
-  border-radius: 8px;
-  border: 2px solid #b8860b;
-  box-shadow: 0 4px 10px rgba(0,0,0,0.3);
-  color: #5c4004;
-  font-weight: bold;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 80px;
-}
-
-.timer-box {
-  background: rgba(0,0,0,0.5);
-  padding: 8px 16px;
-  border-radius: 8px;
-  border: 1px solid rgba(255,255,255,0.3);
-  display: flex;
-  align-items: center;
-  font-size: 1.2rem;
-  font-weight: bold;
-}
-.timer-box.urgent {
-  color: #ff4444;
-  border-color: #ff4444;
-  animation: pulse 1s infinite;
-}
-
-@keyframes pulse {
-  0% { transform: scale(1); }
-  50% { transform: scale(1.05); }
-  100% { transform: scale(1); }
-}
-
-/* Modal */
-.modal-overlay {
-  position: absolute;
-  top: 0; left: 0; right: 0; bottom: 0;
-  background: rgba(0,0,0,0.8);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 100;
-  backdrop-filter: blur(5px);
-}
-
-.modal-content {
-  background: white;
-  color: #333;
-  padding: 30px;
-  border-radius: 16px;
-  text-align: center;
-  box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-  border: 4px solid #c0392b;
-}
-
-.pause-modal {
-  border-color: #2c3e50;
-}
-
+.header { display: flex; gap: 20px; margin-bottom: 20px; z-index: 5; align-items: center; }
+.controls { display: flex; gap: 10px; }
+.icon-btn { background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.4); color: white; padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 1.5rem; transition: background 0.2s; }
+.icon-btn:hover { background: rgba(255,255,255,0.4); }
+.score-box { background: linear-gradient(135deg, #d4af37, #f7e98e, #d4af37); padding: 8px 16px; border-radius: 8px; border: 2px solid #b8860b; box-shadow: 0 4px 10px rgba(0,0,0,0.3); color: #5c4004; font-weight: bold; display: flex; flex-direction: column; align-items: center; min-width: 80px; position: relative; }
+.timer-box { background: rgba(0,0,0,0.5); padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.3); display: flex; align-items: center; font-size: 1.2rem; font-weight: bold; }
+.timer-box.urgent { color: #ff4444; border-color: #ff4444; animation: pulse 1s infinite; }
+@keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+.modal-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; justify-content: center; align-items: center; z-index: 100; backdrop-filter: blur(5px); }
+.modal-content { background: white; color: #333; padding: 30px; border-radius: 16px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 4px solid #c0392b; }
+.pause-modal { border-color: #2c3e50; }
 .modal-content h2 { color: #c0392b; margin-top: 0; }
 .pause-modal h2 { color: #2c3e50; }
-
 .final-score { font-size: 2rem; margin: 20px 0; font-weight: bold; color: #27ae60; }
-
-button {
-  background: #c0392b;
-  color: white;
-  border: none;
-  padding: 10px 20px;
-  font-size: 1.1rem;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background 0.2s;
-}
+button { background: #c0392b; color: white; border: none; padding: 10px 20px; font-size: 1.1rem; border-radius: 8px; cursor: pointer; transition: background 0.2s; }
 button:hover { background: #e74c3c; }
-
-/* Snow CSS */
-.snowflake {
-  position: absolute;
-  top: -10px;
-  width: 10px;
-  height: 10px;
-  background: white;
-  border-radius: 50%;
-  opacity: 0.8;
-  animation: fall linear infinite;
-  pointer-events: none;
-}
-
-@keyframes fall {
-  to { transform: translateY(105vh); }
-}
+.snowflake { position: absolute; top: -10px; width: 10px; height: 10px; background: white; border-radius: 50%; opacity: 0.8; animation: fall linear infinite; pointer-events: none; }
+@keyframes fall { to { transform: translateY(105vh); } }
 </style>
